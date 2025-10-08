@@ -1,0 +1,265 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Address Manager</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <style>
+    body { font-family: Arial, sans-serif; margin: 12px; background:#f7f8fb; color:#222; }
+    .card { background:#fff; padding:12px; border-radius:8px; box-shadow:0 2px 8px rgba(0,0,0,0.06); margin-bottom:12px; }
+    input, button { padding:8px; margin:6px 0; width:100%; box-sizing:border-box; }
+    #map { height: 360px; border-radius:8px; margin-top:12px; }
+    .row { display:flex; gap:12px; }
+    .col { flex:1; }
+    table { width:100%; border-collapse:collapse; margin-top:8px; }
+    th,td { padding:8px; border-bottom:1px solid #eee; text-align:left; }
+    .btn { cursor:pointer; padding:8px; border-radius:6px; border:none; }
+    .btn-danger { background:#e74c3c; color:#fff; }
+    .btn-edit { background:#3498db;color:#fff; }
+    .btn-primary { background:#2ecc71;color:#fff; }
+    .flex-end { display:flex; justify-content:flex-end; gap:8px; }
+  </style>
+</head>
+<body>
+  <h2>Address Manager (HTML + JS)</h2>
+
+  <div id="authCard" class="card">
+    <h3>Login / Register</h3>
+    <div id="authForms" class="row">
+      <div class="col">
+        <strong>Register</strong>
+        <input id="regName" placeholder="Name" />
+        <input id="regEmail" placeholder="Email" />
+        <input id="regPass" type="password" placeholder="Password" />
+        <button id="btnRegister" class="btn">Register</button>
+      </div>
+      <div class="col">
+        <strong>Login</strong>
+        <input id="loginEmail" placeholder="Email" />
+        <input id="loginPass" type="password" placeholder="Password" />
+        <button id="btnLogin" class="btn">Login</button>
+      </div>
+    </div>
+    <div class="flex-end">
+      <button id="btnLogout" style="display:none" class="btn">Logout</button>
+    </div>
+  </div>
+
+  <div id="app" style="display:none">
+    <div class="card">
+      <h3 id="formTitle">Add Address</h3>
+      <form id="addressForm">
+        <input id="address" placeholder="Address" required />
+        <input id="country" placeholder="Country" required />
+        <input id="state" placeholder="State" required />
+        <input id="city" placeholder="City" required />
+        <input id="pincode" placeholder="Pincode" required />
+        <div class="row">
+          <div class="col"><input id="latitude" placeholder="Latitude" required /></div>
+          <div class="col"><input id="longitude" placeholder="Longitude" required /></div>
+        </div>
+        <div class="flex-end">
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h3>Your Addresses</h3>
+      <table>
+        <thead>
+          <tr><th>Serial</th><th>Address</th><th>State</th><th>City</th><th>Pin</th><th>Lat</th><th>Lng</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="addressTable"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h3>Map</h3>
+      <div id="map"></div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script>
+    const API = "/api"; // same origin
+    let token = localStorage.getItem("token");
+    let editingId = null;
+
+    // Elements
+    const appEl = document.getElementById("app");
+    const btnLogout = document.getElementById("btnLogout");
+    const addressForm = document.getElementById("addressForm");
+    const addressTable = document.getElementById("addressTable");
+    const formTitle = document.getElementById("formTitle");
+
+    // Auth buttons
+    document.getElementById("btnRegister").addEventListener("click", async () => {
+      const name = document.getElementById("regName").value;
+      const email = document.getElementById("regEmail").value;
+      const password = document.getElementById("regPass").value;
+      if (!email || !password) return alert("Provide email & password");
+      const res = await fetch(API + "/auth/register", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ name, email, password })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        token = data.token;
+        localStorage.setItem("token", token);
+        enterApp();
+      } else alert(data.message || "Register failed");
+    });
+
+    document.getElementById("btnLogin").addEventListener("click", async () => {
+      const email = document.getElementById("loginEmail").value;
+      const password = document.getElementById("loginPass").value;
+      if (!email || !password) return alert("Provide email & password");
+      const res = await fetch(API + "/auth/login", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ email, password })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        token = data.token;
+        localStorage.setItem("token", token);
+        enterApp();
+      } else alert(data.message || "Login failed");
+    });
+
+    btnLogout.addEventListener("click", () => {
+      token = null;
+      localStorage.removeItem("token");
+      location.reload();
+    });
+
+    // Map init
+    const map = L.map("map").setView([20.5937,78.9629], 5);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+    function clearMarkers() {
+      map.eachLayer(layer => {
+        if (layer instanceof L.Marker) map.removeLayer(layer);
+      });
+    }
+
+    // Load addresses
+    async function loadAddresses() {
+      if (!token) return;
+      const res = await fetch(API + "/address", { headers: { Authorization: `Bearer ${token}` }});
+      const list = await res.json();
+      addressTable.innerHTML = "";
+      clearMarkers();
+
+      list.forEach(a => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${a.serialId}</td>
+          <td>${a.address}</td>
+          <td>${a.state}</td>
+          <td>${a.city}</td>
+          <td>${a.pincode}</td>
+          <td>${a.latitude}</td>
+          <td>${a.longitude}</td>
+          <td>
+            <button class="btn btn-edit" onclick='editAddress("${a._id}", ${JSON.stringify(a).replace(/'/g,"\\'")})'>Edit</button>
+            <button class="btn btn-danger" onclick='deleteAddress("${a._id}")'>Delete</button>
+          </td>
+        `;
+        addressTable.appendChild(tr);
+
+        L.marker([a.latitude, a.longitude]).addTo(map)
+          .bindPopup(`<b>${a.address}</b><br>${a.state},${a.city}, ${a.country}`);
+      });
+
+      // zoom to fit markers (if any)
+      const markers = [];
+      map.eachLayer(l => { if (l instanceof L.Marker) markers.push(l.getLatLng()); });
+      if (markers.length) {
+        const group = L.featureGroup(markers.map(m => L.marker(m)));
+        map.fitBounds(group.getBounds().pad(0.2));
+      }
+    }
+
+    // Add / Update
+    addressForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!token) return alert("Login first");
+
+      const payload = {
+        address: document.getElementById("address").value,
+        country: document.getElementById("country").value,
+        state: document.getElementById("state").value,
+        city: document.getElementById("city").value,
+        pincode: document.getElementById("pincode").value,
+        latitude: parseFloat(document.getElementById("latitude").value),
+        longitude: parseFloat(document.getElementById("longitude").value)
+      };
+
+      try {
+        let res;
+        if (editingId) {
+          res = await fetch(API + "/address/" + editingId, {
+            method: "PUT", headers: {"Content-Type":"application/json", Authorization:`Bearer ${token}`}, body: JSON.stringify(payload)
+          });
+        } else {
+          res = await fetch(API + "/address", {
+            method: "POST", headers: {"Content-Type":"application/json", Authorization:`Bearer ${token}`}, body: JSON.stringify(payload)
+          });
+        }
+        const data = await res.json();
+        alert(data.message || (res.ok ? "OK" : "Error"));
+        addressForm.reset();
+        editingId = null;
+        formTitle.innerText = "Add Address";
+        loadAddresses();
+      } catch (err) {
+        alert("Error: " + err.message);
+      }
+    });
+
+    // Edit helper (exposed to window)
+    window.editAddress = function(id, obj) {
+      editingId = id;
+      formTitle.innerText = "Edit Address (Serial " + obj.serialId + ")";
+      document.getElementById("address").value = obj.address;
+      document.getElementById("country").value = obj.country;
+      document.getElementById("state").value = obj.state;
+      document.getElementById("city").value = obj.city;
+      document.getElementById("pincode").value = obj.pincode;
+      document.getElementById("latitude").value = obj.latitude;
+      document.getElementById("longitude").value = obj.longitude;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
+    window.deleteAddress = async function(id) {
+      if (!confirm("Delete this address?")) return;
+      const res = await fetch(API + "/address/" + id, { method: "DELETE", headers: { Authorization: `Bearer ${token}` }});
+      const data = await res.json();
+      alert(data.message || "Deleted");
+      loadAddresses();
+    };
+
+    // Enter app state
+    function enterApp() {
+      appEl.style.display = "block";
+      btnLogout.style.display = "inline-block";
+      loadAddresses();
+    }
+
+    // Auto fill geolocation on page load
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(pos => {
+        const lat = pos.coords.latitude, lng = pos.coords.longitude;
+        document.getElementById("latitude").value = lat;
+        document.getElementById("longitude").value = lng;
+        map.setView([lat, lng], 12);
+      });
+    }
+
+    // init UI depending on token
+    if (token) enterApp();
+  </script>
+</body>
+</html>
